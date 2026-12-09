@@ -1,0 +1,180 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   Design tokens — both themes are fully designed (not inverted).
+   ============================================================ */
+:root {
+  --background: #f3f5f9;
+  --foreground: #16203b;
+
+  --card: #ffffff;
+  --card-foreground: #16203b;
+
+  --popover: #ffffff;
+  --popover-foreground: #16203b;
+
+  --muted: #eceff5;
+  --muted-foreground: #64708a;
+  --subtle: #f0f2f7;
+
+  --border: #e2e7f0;
+  --input: #dfe4ee;
+  --ring: #e3001b;
+
+  /* Navy sidebar in both themes for brand consistency */
+  --sidebar: #16213f;
+  --sidebar-foreground: #e7ecf7;
+  --sidebar-muted: #a9b4d2;
+  --sidebar-border: #243152;
+  --sidebar-hover: rgba(255, 255, 255, 0.08);
+  --sidebar-active: rgba(227, 0, 27, 0.18);
+
+  --brand: #e3001b;
+  --brand-dark: #b71c1c;
+  --brand-foreground: #ffffff;
+  --navy: #1a2b5f;
+
+  --success: #2e7d32;
+  --success-foreground: #ffffff;
+  --danger: #d23b3b;
+  --danger-foreground: #ffffff;
+  --warning: #c9870a;
+
+  --brand-soft: #fde6e8;
+  --navy-soft: #e6ebf6;
+  --success-soft: #e4f2e5;
+  --danger-soft: #fbe6e6;
+  --warning-soft: #f8edd6;
+  --row-selected: #fdeef0;
+
+  --chart-k3: #e3001b;
+  --chart-k5: #2563eb;
+  --chart-combined: #0d9488;
+  --chart-grid: #e6e9f1;
+  --chart-axis: #64708a;
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
+  --shadow-card-hover: 0 10px 28px rgba(16, 24, 40, 0.12);
+}
+
+.dark {
+  --background: #0e1526;
+  --foreground: #e7ebf4;
+
+  --card: #16203a;
+  --card-foreground: #e7ebf4;
+
+  --popover: #16203a;
+  --popover-foreground: #e7ebf4;
+
+  --muted: #1d294677;
+  --muted-foreground: #97a3c0;
+  --subtle: #1c2740;
+
+  --border: #27324f;
+  --input: #2a3658;
+  --ring: #ff3a4e;
+
+  --sidebar: #0a1120;
+  --sidebar-foreground: #d8deee;
+  --sidebar-muted: #8793b2;
+  --sidebar-border: #1c2640;
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active: rgba(227, 0, 27, 0.24);
+
+  --brand: #e3001b;
+  --brand-dark: #ff3a4e;
+  --brand-foreground: #ffffff;
+  --navy: #9db2e6;
+
+  --success: #46c257;
+  --success-foreground: #06240a;
+  --danger: #f26d6d;
+  --danger-foreground: #2a0606;
+  --warning: #f0b43a;
+
+  --brand-soft: #3a1420;
+  --navy-soft: #1c2947;
+  --success-soft: #16301d;
+  --danger-soft: #3a1c1f;
+  --warning-soft: #352a15;
+  --row-selected: #2a1620;
+
+  --chart-k3: #ff3a4e;
+  --chart-k5: #5b9bff;
+  --chart-combined: #2dd4bf;
+  --chart-grid: #273350;
+  --chart-axis: #97a3c0;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-card-hover: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, "Segoe UI", Roboto, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Thin, themeable scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
+  background-clip: content-box;
+}
+
+/* Focus ring utility for keyboard users */
+.focus-ring {
+  outline: none;
+}
+.focus-ring:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Recharts: inherit theme colors, remove default focus outlines on bars */
+.recharts-surface:focus,
+.recharts-wrapper:focus {
+  outline: none;
+}
+.recharts-cartesian-axis-tick-value {
+  fill: var(--chart-axis);
+  font-size: 11px;
+}
+.recharts-default-tooltip {
+  border-radius: 10px !important;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
