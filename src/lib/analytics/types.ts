@@ -2,7 +2,16 @@ export type Campaign = "K3" | "K5" | "Other";
 export type Status = "SUCCESS" | "FAILED";
 export type Scope = "combined" | "K3" | "K5";
 
-/** A single parsed + derived campaign event. `raw` keeps the original columns. */
+/**
+ * A single parsed + derived campaign event.
+ *
+ * This is a FLAT record (no nested `raw` object). At scale (hundreds of
+ * thousands of rows) a per-row `raw` map roughly triples memory and is the main
+ * thing that pushed the browser tab over its limit, so we keep only the columns
+ * the dashboard actually uses — the analytically-meaningful ones plus the
+ * identifiers shown in the Raw Data table. Records live in IndexedDB (disk), not
+ * all in memory at once.
+ */
 export interface StreakRecord {
   /** Robust de-duplication key (eventID, else deliveryRequestID+eventDatetime+msisdn). */
   key: string;
@@ -29,7 +38,10 @@ export interface StreakRecord {
   featureName: string;
   deliverableName: string;
   returnCode: string;
-  raw: Record<string, string>;
+  /** Original identifier columns kept for the Raw Data table + export. */
+  eventID: string;
+  deliveryRequestID: string;
+  origin: string;
 }
 
 export interface DateRange {

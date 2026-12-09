@@ -27,7 +27,13 @@ function raw(over: Record<string, string> = {}): Record<string, string> {
 }
 
 describe("campaign derivation", () => {
-  it("maps Variant 4 -> K3, Variant 2 -> K5, else Other", () => {
+  it("maps a direct K3/K5 featureName (the canonical export format)", () => {
+    expect(deriveCampaign("K3")).toBe("K3");
+    expect(deriveCampaign("k5")).toBe("K5");
+    expect(deriveCampaign(" K3 ")).toBe("K3");
+    expect(deriveCampaign("K3 Streak")).toBe("K3");
+  });
+  it("still maps legacy Variant 4 -> K3, Variant 2 -> K5, else Other", () => {
     expect(deriveCampaign("foo Variant 4 bar")).toBe("K3");
     expect(deriveCampaign("foo VARIANT 2 bar")).toBe("K5");
     expect(deriveCampaign("Variant 9")).toBe("Other");
@@ -73,12 +79,24 @@ describe("row drops", () => {
 });
 
 describe("dedup key", () => {
-  it("uses eventID when present", () => {
-    expect(rowKey(raw({ eventID: "EV42" }))).toBe("e:EV42");
+  it("keeps two reward rows of the SAME purchase event distinct", () => {
+    // One eventID emits a voice bonus AND a data bonus — they must NOT collapse.
+    const voice = rowKey(
+      raw({ eventID: "EV1", deliveryRequestID: "DR1", deliverableID: "D_VOICE", deliverableName: "BONUS_100mins" }),
+    );
+    const data = rowKey(
+      raw({ eventID: "EV1", deliveryRequestID: "DR1", deliverableID: "D_DATA", deliverableName: "BONUS_700MB" }),
+    );
+    expect(voice).not.toBe(data);
   });
-  it("falls back to deliveryRequestID+datetime+msisdn", () => {
-    const k = rowKey(raw({ eventID: "", deliveryRequestID: "DR9" }));
-    expect(k).toBe("c:DR9|2026-11-20T10:00:00+1000|67500000001");
+  it("collapses an identical re-uploaded row to one key", () => {
+    const a = rowKey(raw({ eventID: "EV1", deliveryRequestID: "DR1", deliverableID: "D_DATA" }));
+    const b = rowKey(raw({ eventID: "EV1", deliveryRequestID: "DR1", deliverableID: "D_DATA" }));
+    expect(a).toBe(b);
+  });
+  it("falls back to deliverableName when deliverableID is absent", () => {
+    const k = rowKey(raw({ eventID: "", deliveryRequestID: "DR9", deliverableName: "Bonus A" }));
+    expect(k).toBe("DR9|2026-11-20T10:00:00+1000|67500000001|Bonus A|");
   });
 });
 

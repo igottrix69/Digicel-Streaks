@@ -20,8 +20,9 @@ import { fmtInt, fmtPct } from "@/lib/analytics/format";
 import { cn } from "@/lib/utils";
 
 function phaseLabel(phase?: string): string {
-  if (phase === "reading") return "Reading file…";
-  if (phase === "deriving") return "Deriving fields…";
+  if (phase === "seeding") return "Loading existing data…";
+  if (phase === "processing") return "Parsing & merging rows…";
+  if (phase === "saving") return "Saving to local database…";
   return "Processing…";
 }
 

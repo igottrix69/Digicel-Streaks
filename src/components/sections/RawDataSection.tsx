@@ -1,10 +1,11 @@
 "use client";
 
 /*
- * Raw master table. For smooth behaviour at very large row counts we render only
- * one page of rows at a time (pagination) rather than mounting every <tr>. This
- * keeps the DOM tiny regardless of dataset size; filtering is a single O(n) pass
- * over the in-memory array (search is debounced).
+ * Raw master table, backed by IndexedDB rather than an in-memory array — the
+ * dataset can be ~750k rows, far too many to keep resident. On a filter change we
+ * scan IndexedDB once for the matching primary keys (chronological order), cache
+ * that list, then fetch only the visible page's full records. Paging is then
+ * instant; only filter/search changes trigger a rescan (debounced).
  */
 
 import * as React from "react";
@@ -13,13 +14,19 @@ import {
   ChevronRight,
   Columns3,
   Download,
+  Loader2,
   Search,
   Trash2,
 } from "lucide-react";
-import { RAW_COLUMNS } from "@/lib/analytics/constants";
 import type { StreakRecord } from "@/lib/analytics/types";
 import { useDataStore } from "@/lib/store/dataStore";
-import { exportRecords } from "@/lib/export";
+import {
+  getRecordsByKeys,
+  getRecordsPageByTime,
+  queryKeys,
+  type RawFilter,
+} from "@/lib/db/idb";
+import { exportAllRecords } from "@/lib/export";
 import { fmtInt } from "@/lib/analytics/format";
 import { ChartCard, EmptyState } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
@@ -34,21 +41,27 @@ interface ColumnDef {
   get: (r: StreakRecord) => string;
 }
 
-const DERIVED_COLUMNS: ColumnDef[] = [
+const COLUMNS: ColumnDef[] = [
   { key: "Date", label: "Date", width: 90, get: (r) => r.dateLabel },
   { key: "Campaign", label: "Campaign", width: 90, get: (r) => r.campaign },
   { key: "Status", label: "Status", width: 96, get: (r) => r.status },
-  { key: "StreakDay", label: "Streak Day", width: 96, get: (r) => r.streakDay },
+  { key: "StreakDay", label: "Streak Day", width: 110, get: (r) => r.streakDay },
+  { key: "msisdn", label: "msisdn", width: 130, get: (r) => r.msisdn },
+  { key: "customerID", label: "customerID", width: 150, get: (r) => r.customerID },
+  { key: "featureName", label: "featureName", width: 110, get: (r) => r.featureName },
+  { key: "deliverableName", label: "deliverableName", width: 190, get: (r) => r.deliverableName },
+  { key: "returnCode", label: "returnCode", width: 110, get: (r) => r.returnCode },
+  {
+    key: "returnCodeDescription",
+    label: "returnCodeDescription",
+    width: 190,
+    get: (r) => r.errorType,
+  },
+  { key: "origin", label: "origin", width: 200, get: (r) => r.origin },
+  { key: "eventDatetime", label: "eventDatetime", width: 180, get: (r) => r.eventDatetime },
+  { key: "eventID", label: "eventID", width: 150, get: (r) => r.eventID },
+  { key: "deliveryRequestID", label: "deliveryRequestID", width: 160, get: (r) => r.deliveryRequestID },
 ];
-
-const RAW_COLUMN_DEFS: ColumnDef[] = RAW_COLUMNS.map((c) => ({
-  key: c,
-  label: c,
-  width: c === "msisdn" ? 130 : c === "eventDatetime" ? 170 : 150,
-  get: (r: StreakRecord) => r.raw[c] ?? "",
-}));
-
-const ALL_COLUMNS: ColumnDef[] = [...DERIVED_COLUMNS, ...RAW_COLUMN_DEFS];
 
 const DEFAULT_VISIBLE = new Set([
   "Date",
@@ -65,7 +78,8 @@ const DEFAULT_VISIBLE = new Set([
 const PAGE_SIZES = [50, 100, 200, 500];
 
 export function RawDataSection() {
-  const records = useDataStore((s) => s.records);
+  const recordCount = useDataStore((s) => s.recordCount);
+  const dataVersion = useDataStore((s) => s.dataVersion);
   const clearAll = useDataStore((s) => s.clearAll);
   const dateRange = useDataStore((s) => s.analytics.totals.dateRange);
   const days = useDataStore((s) => s.analytics.days);
@@ -81,36 +95,84 @@ export function RawDataSection() {
   const [confirmClear, setConfirmClear] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
 
+  // matchedKeys holds the filtered result's keys (chronological). null means
+  // "no filter active" — then we page straight off the index with no full scan.
+  const [matchedKeys, setMatchedKeys] = React.useState<string[] | null>(null);
+  const [scanning, setScanning] = React.useState(false);
+  const [pageRows, setPageRows] = React.useState<StreakRecord[]>([]);
+  const [loadingPage, setLoadingPage] = React.useState(false);
+
+  const isFiltered =
+    campaign !== "all" || status !== "all" || dateKey !== "all" || debounced !== "";
+
   React.useEffect(() => {
-    const t = setTimeout(() => setDebounced(search.trim().toLowerCase()), 250);
+    const t = setTimeout(() => setDebounced(search.trim().toLowerCase()), 300);
     return () => clearTimeout(t);
   }, [search]);
 
-  const filtered = React.useMemo(() => {
-    const q = debounced;
-    return records.filter((r) => {
-      if (campaign !== "all" && r.campaign !== campaign) return false;
-      if (status !== "all" && r.status !== status) return false;
-      if (dateKey !== "all" && r.dateKey !== dateKey) return false;
-      if (q) {
-        const hay = `${r.msisdn} ${r.featureName} ${r.deliverableName} ${r.errorType} ${r.raw.eventID ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [records, campaign, status, dateKey, debounced]);
+  // Scan IndexedDB for matching keys only when a filter is active; otherwise the
+  // whole dataset is the result and we page it directly (instant).
+  const scanToken = React.useRef(0);
+  React.useEffect(() => {
+    setPage(0);
+    if (recordCount === 0 || !isFiltered) {
+      ++scanToken.current;
+      setMatchedKeys(null);
+      setScanning(false);
+      return;
+    }
+    const token = ++scanToken.current;
+    const filter: RawFilter = { campaign, status, dateKey, search: debounced };
+    setScanning(true);
+    queryKeys(filter)
+      .then((keys) => {
+        if (scanToken.current === token) setMatchedKeys(keys);
+      })
+      .catch(() => {
+        if (scanToken.current === token) setMatchedKeys([]);
+      })
+      .finally(() => {
+        if (scanToken.current === token) setScanning(false);
+      });
+  }, [campaign, status, dateKey, debounced, dataVersion, recordCount, isFiltered]);
+
+  const totalMatches = isFiltered ? matchedKeys?.length ?? 0 : recordCount;
+  const totalPages = Math.max(1, Math.ceil(totalMatches / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+  const start = safePage * pageSize;
+
+  // Fetch the current page's full records (by key when filtered, else by index).
+  const pageToken = React.useRef(0);
+  React.useEffect(() => {
+    if (recordCount === 0) {
+      setPageRows([]);
+      return;
+    }
+    if (isFiltered && matchedKeys === null) return; // waiting for the scan
+    const token = ++pageToken.current;
+    setLoadingPage(true);
+    const fetch = isFiltered
+      ? getRecordsByKeys((matchedKeys ?? []).slice(start, start + pageSize))
+      : getRecordsPageByTime(start, pageSize);
+    fetch
+      .then((rows) => {
+        if (pageToken.current === token) setPageRows(rows);
+      })
+      .catch(() => {
+        if (pageToken.current === token) setPageRows([]);
+      })
+      .finally(() => {
+        if (pageToken.current === token) setLoadingPage(false);
+      });
+  }, [isFiltered, matchedKeys, start, pageSize, recordCount, dataVersion]);
 
   React.useEffect(() => {
     setPage(0);
-  }, [campaign, status, dateKey, debounced, pageSize]);
+  }, [pageSize]);
 
-  const visibleCols = ALL_COLUMNS.filter((c) => visible.has(c.key));
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, totalPages - 1);
-  const start = safePage * pageSize;
-  const pageRows = filtered.slice(start, start + pageSize);
+  const visibleCols = COLUMNS.filter((c) => visible.has(c.key));
 
-  if (records.length === 0) {
+  if (recordCount === 0) {
     return (
       <EmptyState
         title="No records stored"
@@ -130,7 +192,7 @@ export function RawDataSection() {
   const handleExport = async (fmt: "csv" | "xlsx") => {
     setExporting(true);
     try {
-      await exportRecords(records, fmt);
+      await exportAllRecords(fmt);
     } finally {
       setExporting(false);
     }
@@ -140,7 +202,7 @@ export function RawDataSection() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Badge variant="navy">{fmtInt(records.length)} total rows</Badge>
+          <Badge variant="navy">{fmtInt(recordCount)} total rows</Badge>
           {dateRange && (
             <Badge variant="default">
               {dateRange.startLabel} – {dateRange.endLabel}
@@ -149,10 +211,10 @@ export function RawDataSection() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => handleExport("csv")} disabled={exporting}>
-            <Download className="size-4" /> CSV
+            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />} CSV
           </Button>
           <Button variant="outline" size="sm" onClick={() => handleExport("xlsx")} disabled={exporting}>
-            <Download className="size-4" /> XLSX
+            {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />} XLSX
           </Button>
           {confirmClear ? (
             <div className="flex items-center gap-1.5">
@@ -173,7 +235,11 @@ export function RawDataSection() {
 
       <ChartCard
         title="Merged master table"
-        description={`${fmtInt(filtered.length)} rows match the current filters`}
+        description={
+          scanning
+            ? "Filtering…"
+            : `${fmtInt(totalMatches)} rows match the current filters`
+        }
       >
         {/* Toolbar */}
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -210,7 +276,7 @@ export function RawDataSection() {
               <Columns3 className="size-4" /> Columns
             </summary>
             <div className="absolute right-0 z-20 mt-1 max-h-72 w-56 overflow-y-auto rounded-lg border border-border bg-popover p-2 shadow-card-hover">
-              {ALL_COLUMNS.map((c) => (
+              {COLUMNS.map((c) => (
                 <label
                   key={c.key}
                   className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-subtle"
@@ -229,7 +295,12 @@ export function RawDataSection() {
         </div>
 
         {/* Table */}
-        <div className="rounded-lg border border-border">
+        <div className="relative rounded-lg border border-border">
+          {loadingPage && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center bg-card/60">
+              <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            </div>
+          )}
           <Table>
             <THead>
               <TR>
@@ -269,6 +340,13 @@ export function RawDataSection() {
                   })}
                 </TR>
               ))}
+              {pageRows.length === 0 && !loadingPage && (
+                <TR>
+                  <TD colSpan={visibleCols.length} className="py-6 text-center text-muted-foreground">
+                    {scanning ? "Filtering…" : "No rows match the current filters."}
+                  </TD>
+                </TR>
+              )}
             </TBody>
           </Table>
         </div>
@@ -277,9 +355,9 @@ export function RawDataSection() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-2 text-muted-foreground">
             <span>
-              {filtered.length === 0
+              {totalMatches === 0
                 ? "No rows"
-                : `${fmtInt(start + 1)}–${fmtInt(Math.min(start + pageSize, filtered.length))} of ${fmtInt(filtered.length)}`}
+                : `${fmtInt(start + 1)}–${fmtInt(Math.min(start + pageSize, totalMatches))} of ${fmtInt(totalMatches)}`}
             </span>
             <Select
               value={String(pageSize)}
@@ -317,8 +395,8 @@ export function RawDataSection() {
           </div>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          Export writes the full merged dataset ({fmtInt(records.length)} rows), not just the filtered
-          view.
+          Export writes the full merged dataset ({fmtInt(recordCount)} rows), not just the filtered
+          view. CSV is recommended for very large datasets.
         </p>
       </ChartCard>
     </div>

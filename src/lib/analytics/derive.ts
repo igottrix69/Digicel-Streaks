@@ -69,9 +69,14 @@ export function anchorDayIndex(campaign: "K3" | "K5", year: number): number {
 }
 
 export function deriveCampaign(featureName: string): Campaign {
-  const f = (featureName || "").toLowerCase();
-  if (f.includes(CAMPAIGN_TOKENS.K3)) return "K3";
-  if (f.includes(CAMPAIGN_TOKENS.K5)) return "K5";
+  const f = (featureName || "").trim().toLowerCase();
+  if (!f) return "Other";
+  // Canonical: the export puts the campaign code directly in featureName ("K3"/"K5").
+  if (f === "k3" || /\bk3\b/.test(f)) return "K3";
+  if (f === "k5" || /\bk5\b/.test(f)) return "K5";
+  // Back-compat: older CVM exports labelled campaigns by variant.
+  if (f.includes(CAMPAIGN_TOKENS.K3)) return "K3"; // "variant 4"
+  if (f.includes(CAMPAIGN_TOKENS.K5)) return "K5"; // "variant 2"
   return "Other";
 }
 
@@ -97,13 +102,26 @@ function clean(v: unknown): string {
   return String(v).trim();
 }
 
-/** Build the de-dup key for a raw row. */
+/**
+ * Build the de-dup key for a raw row.
+ *
+ * IMPORTANT: a single purchase EVENT (one `eventID`) can emit several reward rows
+ * — e.g. a voice bonus and a data bonus delivered together share the same eventID,
+ * deliveryRequestID, timestamp and MSISDN. So eventID is NOT unique per row, and
+ * keying on it alone would silently drop ~half the data as "duplicates". The truly
+ * unique unit is (delivery request, moment, customer, deliverable); we key on all
+ * of those plus eventID, so genuinely distinct rewards are kept while re-uploading
+ * the same file still de-duplicates exactly.
+ */
 export function rowKey(raw: Record<string, string>): string {
-  const eventID = clean(raw.eventID);
-  if (eventID) return `e:${eventID}`;
-  return `c:${clean(raw.deliveryRequestID)}|${clean(raw.eventDatetime)}|${clean(
-    raw.msisdn,
-  )}`;
+  const deliverable = clean(raw.deliverableID) || clean(raw.deliverableName);
+  return [
+    clean(raw.deliveryRequestID),
+    clean(raw.eventDatetime),
+    clean(raw.msisdn),
+    deliverable,
+    clean(raw.eventID),
+  ].join("|");
 }
 
 export interface DeriveResult {
@@ -153,7 +171,9 @@ export function deriveRow(rawIn: Record<string, unknown>): DeriveResult {
     featureName: raw.featureName || "",
     deliverableName: raw.deliverableName || "",
     returnCode: raw.returnCode || "",
-    raw,
+    eventID: raw.eventID || "",
+    deliveryRequestID: raw.deliveryRequestID || "",
+    origin: raw.origin || "",
   };
   return { record };
 }

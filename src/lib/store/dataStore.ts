@@ -1,24 +1,27 @@
 "use client";
 
 import { create } from "zustand";
-import { computeAnalytics, emptyAnalytics, ELIGIBLE_BASE } from "@/lib/analytics";
-import type { Analytics, StreakRecord } from "@/lib/analytics/types";
+import { emptyAnalytics, ELIGIBLE_BASE } from "@/lib/analytics";
+import type { Analytics } from "@/lib/analytics/types";
 import {
   clearRecords,
+  countRecords,
   getIngestHistory,
   getStorageInfo,
-  loadAllRecords,
-  pushIngestSummary,
-  putRecords,
+  getStoredAnalytics,
   type IngestSummary,
   type StorageInfo,
 } from "@/lib/db/idb";
 import { parseFile, type ParseProgress } from "@/lib/parse/parseFile";
+import { recomputeAnalyticsFromDB } from "@/lib/parse/core";
 
 interface DataState {
   loaded: boolean;
-  records: StreakRecord[];
+  /** Full dataset lives in IndexedDB; only the computed analytics are held here. */
   analytics: Analytics;
+  recordCount: number;
+  /** Bumps whenever the stored dataset changes, so IDB-backed views refetch. */
+  dataVersion: number;
   lastIngest: IngestSummary | null;
   ingestHistory: IngestSummary[];
   storage: StorageInfo | null;
@@ -34,8 +37,9 @@ interface DataState {
 
 export const useDataStore = create<DataState>((set, get) => ({
   loaded: false,
-  records: [],
   analytics: emptyAnalytics(),
+  recordCount: 0,
+  dataVersion: 0,
   lastIngest: null,
   ingestHistory: [],
   storage: null,
@@ -46,14 +50,20 @@ export const useDataStore = create<DataState>((set, get) => ({
   init: async () => {
     if (get().loaded) return;
     try {
-      const [records, ingestHistory, storage] = await Promise.all([
-        loadAllRecords(),
+      const [stored, ingestHistory, storage, recordCount] = await Promise.all([
+        getStoredAnalytics(),
         getIngestHistory(),
         getStorageInfo(),
+        countRecords(),
       ]);
+      let analytics = stored ?? emptyAnalytics(ELIGIBLE_BASE);
+      if (!stored && recordCount > 0) {
+        // Legacy data with no cached analytics — compute once (bounded memory).
+        analytics = await recomputeAnalyticsFromDB();
+      }
       set({
-        records,
-        analytics: computeAnalytics(records, { base: ELIGIBLE_BASE }),
+        analytics,
+        recordCount,
         ingestHistory,
         lastIngest: ingestHistory[ingestHistory.length - 1] ?? null,
         storage,
@@ -70,55 +80,12 @@ export const useDataStore = create<DataState>((set, get) => ({
   ingest: async (file: File) => {
     set({ ingesting: true, progress: null, error: null });
     try {
-      const outcome = await parseFile(file, (p) => set({ progress: p }));
-
-      // De-dup incoming against the existing master + within the batch.
-      const existingKeys = new Set(get().records.map((r) => r.key));
-      const batchSeen = new Set<string>();
-      const added: StreakRecord[] = [];
-      let duplicates = 0;
-      for (const r of outcome.records) {
-        if (existingKeys.has(r.key) || batchSeen.has(r.key)) {
-          duplicates += 1;
-          continue;
-        }
-        batchSeen.add(r.key);
-        added.push(r);
-      }
-
-      await putRecords(added);
-
-      const merged = [...get().records, ...added].sort(
-        (a, b) => a.dayIndex - b.dayIndex || a.ts - b.ts,
-      );
-      const analytics = computeAnalytics(merged, { base: ELIGIBLE_BASE });
-
-      const summary: IngestSummary = {
-        id: `${Date.now()}`,
-        at: Date.now(),
-        fileName: file.name,
-        rowsParsed: outcome.parsed,
-        added: added.length,
-        duplicates,
-        dropped: outcome.dropped,
-        dropReasons: outcome.dropReasons,
-        dateRange: analytics.totals.dateRange
-          ? {
-              startLabel: analytics.totals.dateRange.startLabel,
-              endLabel: analytics.totals.dateRange.endLabel,
-            }
-          : null,
-        campaignsDetected: outcome.campaigns,
-        totalRecordsAfter: merged.length,
-        uniquePurchasersAfter: analytics.totals.uniquePurchasers,
-      };
-
-      await pushIngestSummary(summary);
+      const { summary, analytics } = await parseFile(file, (p) => set({ progress: p }));
       const storage = await getStorageInfo();
-
       set((s) => ({
-        records: merged,
         analytics,
+        recordCount: analytics.totals.records,
+        dataVersion: s.dataVersion + 1,
         lastIngest: summary,
         ingestHistory: [...s.ingestHistory, summary].slice(-50),
         ingesting: false,
@@ -135,13 +102,14 @@ export const useDataStore = create<DataState>((set, get) => ({
 
   clearAll: async () => {
     await clearRecords();
-    set({
-      records: [],
+    set((s) => ({
       analytics: emptyAnalytics(),
+      recordCount: 0,
+      dataVersion: s.dataVersion + 1,
       lastIngest: null,
       ingestHistory: [],
       error: null,
-    });
+    }));
     await get().refreshStorage();
   },
 

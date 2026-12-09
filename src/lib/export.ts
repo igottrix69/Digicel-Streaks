@@ -1,5 +1,5 @@
-import { RAW_COLUMNS } from "@/lib/analytics/constants";
 import type { StreakRecord } from "@/lib/analytics/types";
+import { streamRecordsByTime } from "@/lib/db/idb";
 
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -12,21 +12,23 @@ function triggerDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-const EXPORT_HEADERS = [
-  ...RAW_COLUMNS,
-  "Derived_Date",
-  "Derived_Campaign",
-  "Derived_Status",
+/** Columns written on export: the derived view plus the kept source identifiers. */
+const EXPORT_COLUMNS: { header: string; get: (r: StreakRecord) => string }[] = [
+  { header: "Date", get: (r) => r.dateLabel },
+  { header: "eventDatetime", get: (r) => r.eventDatetime },
+  { header: "Campaign", get: (r) => r.campaign },
+  { header: "Status", get: (r) => r.status },
+  { header: "msisdn", get: (r) => r.msisdn },
+  { header: "customerID", get: (r) => r.customerID },
+  { header: "featureName", get: (r) => r.featureName },
+  { header: "deliverableName", get: (r) => r.deliverableName },
+  { header: "StreakDay", get: (r) => r.streakDay },
+  { header: "origin", get: (r) => r.origin },
+  { header: "returnCode", get: (r) => r.returnCode },
+  { header: "returnCodeDescription", get: (r) => r.errorType },
+  { header: "eventID", get: (r) => r.eventID },
+  { header: "deliveryRequestID", get: (r) => r.deliveryRequestID },
 ];
-
-function toExportRow(r: StreakRecord): Record<string, string> {
-  const o: Record<string, string> = {};
-  for (const c of RAW_COLUMNS) o[c] = r.raw[c] ?? "";
-  o.Derived_Date = r.dateLabel;
-  o.Derived_Campaign = r.campaign;
-  o.Derived_Status = r.status;
-  return o;
-}
 
 function stamp(): string {
   const d = new Date();
@@ -34,25 +36,41 @@ function stamp(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-export async function exportRecords(
-  records: StreakRecord[],
-  format: "csv" | "xlsx",
-): Promise<void> {
-  const rows = records.map(toExportRow);
+function csvCell(v: string): string {
+  if (v.includes(",") || v.includes('"') || v.includes("\n") || v.includes("\r")) {
+    return `"${v.replace(/"/g, '""')}"`;
+  }
+  return v;
+}
+
+/**
+ * Export the entire stored master to CSV or XLSX by streaming records out of
+ * IndexedDB (they are never all held in memory as an array by the app itself).
+ * Returns the number of rows written.
+ */
+export async function exportAllRecords(format: "csv" | "xlsx"): Promise<number> {
   if (format === "csv") {
-    const Papa = (await import("papaparse")).default;
-    const csv = Papa.unparse({
-      fields: EXPORT_HEADERS,
-      data: rows.map((row) => EXPORT_HEADERS.map((h) => row[h] ?? "")),
+    const lines: string[] = [EXPORT_COLUMNS.map((c) => csvCell(c.header)).join(",")];
+    let n = 0;
+    await streamRecordsByTime((r) => {
+      lines.push(EXPORT_COLUMNS.map((c) => csvCell(c.get(r))).join(","));
+      n += 1;
     });
     triggerDownload(
-      new Blob([csv], { type: "text/csv;charset=utf-8;" }),
+      new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" }),
       `digicel-streaks-${stamp()}.csv`,
     );
-    return;
+    return n;
   }
+
   const XLSX = await import("xlsx");
-  const ws = XLSX.utils.json_to_sheet(rows, { header: EXPORT_HEADERS });
+  const aoa: string[][] = [EXPORT_COLUMNS.map((c) => c.header)];
+  let n = 0;
+  await streamRecordsByTime((r) => {
+    aoa.push(EXPORT_COLUMNS.map((c) => c.get(r)));
+    n += 1;
+  });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Streaks");
   const out = XLSX.write(wb, { type: "array", bookType: "xlsx" });
@@ -60,6 +78,7 @@ export async function exportRecords(
     new Blob([out], { type: "application/octet-stream" }),
     `digicel-streaks-${stamp()}.xlsx`,
   );
+  return n;
 }
 
 export function exportSecurityLog(
