@@ -3,12 +3,33 @@ import {
   CAMPAIGN_TOKENS,
   MONTHS,
   PNG_OFFSET_MINUTES,
+  RAW_COLUMNS,
   REQUIRED_COLUMNS,
 } from "./constants";
 import type { Campaign, Status, StreakRecord } from "./types";
 
 const DAY_MS = 86_400_000;
 const OFFSET_MS = PNG_OFFSET_MINUTES * 60_000;
+
+/** lowercased canonical column name -> canonical spelling */
+const CANONICAL_BY_LOWER = new Map(RAW_COLUMNS.map((c) => [c.toLowerCase(), c]));
+
+/**
+ * Map a raw header cell to its canonical column name. Tolerates surrounding
+ * whitespace, a leading UTF-8 BOM, and any capitalisation; unknown headers are
+ * returned trimmed/unchanged. This is what lets real-world exports upload even
+ * if a header is "MSISDN", " eventDatetime", or carries a BOM.
+ */
+export function canonicalHeader(h: string): string {
+  const cleaned = String(h ?? "")
+    .replace(/^﻿/, "")
+    .trim();
+  return CANONICAL_BY_LOWER.get(cleaned.toLowerCase()) ?? cleaned;
+}
+
+export function canonicalizeHeaders(headers: string[]): string[] {
+  return headers.map(canonicalHeader);
+}
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
@@ -137,12 +158,15 @@ export function deriveRow(rawIn: Record<string, unknown>): DeriveResult {
   return { record };
 }
 
-/** Validate that a header row carries the columns we need to derive everything. */
+/**
+ * Validate that a header row carries the columns we need to derive everything.
+ * Matching is tolerant: case-insensitive, trimmed, BOM-stripped.
+ */
 export function validateColumns(headers: string[]): {
   ok: boolean;
   missing: string[];
 } {
-  const present = new Set(headers.map((h) => clean(h)));
+  const present = new Set(headers.map((h) => canonicalHeader(h)));
   const missing = REQUIRED_COLUMNS.filter((c) => !present.has(c));
   return { ok: missing.length === 0, missing };
 }

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { deriveRow, deriveCampaign, deriveStatus, deriveStreakDay, rowKey, validateColumns } from "./derive";
+import {
+  canonicalHeader,
+  deriveRow,
+  deriveCampaign,
+  deriveStatus,
+  deriveStreakDay,
+  rowKey,
+  validateColumns,
+} from "./derive";
 
 function raw(over: Record<string, string> = {}): Record<string, string> {
   return {
@@ -81,5 +89,36 @@ describe("column validation", () => {
     expect(bad.ok).toBe(false);
     expect(bad.missing).toContain("featureName");
     expect(bad.missing).toContain("deliveryStatus");
+  });
+
+  it("accepts the exact 23-column Excel header the campaign exports", () => {
+    const header = [
+      "moduleID", "featureID", "deliverableID", "deliverableQty", "moduleName",
+      "featureName", "deliverableName", "customerID", "msisdn", "deliverableExpirationDate",
+      "eventDatetime", "operation", "origin", "providerName", "returnCode",
+      "returnCodeDescription", "returnCodeDetails", "deliveryRequestID", "originatingDeliveryRequestID",
+      "eventID", "deliveryStatus", "Day", "Count",
+    ];
+    expect(validateColumns(header).ok).toBe(true);
+  });
+
+  it("tolerates case, surrounding spaces and a BOM in headers", () => {
+    const messy = ["﻿MSISDN", " eventDatetime ", "FEATURENAME", "deliverystatus"];
+    const res = validateColumns(messy);
+    expect(res.ok).toBe(true);
+    expect(res.missing).toHaveLength(0);
+  });
+});
+
+describe("canonicalHeader", () => {
+  it("maps known headers to their canonical spelling regardless of case/space/BOM", () => {
+    expect(canonicalHeader("MSISDN")).toBe("msisdn");
+    expect(canonicalHeader(" eventDatetime ")).toBe("eventDatetime");
+    expect(canonicalHeader("﻿moduleID")).toBe("moduleID");
+    expect(canonicalHeader("DELIVERYSTATUS")).toBe("deliveryStatus");
+  });
+
+  it("passes unknown headers through, only trimmed", () => {
+    expect(canonicalHeader("  Some Extra Column  ")).toBe("Some Extra Column");
   });
 });

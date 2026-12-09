@@ -1,4 +1,5 @@
-import { deriveRow, validateColumns } from "@/lib/analytics/derive";
+import { canonicalHeader, deriveRow, validateColumns } from "@/lib/analytics/derive";
+import { REQUIRED_COLUMNS } from "@/lib/analytics/constants";
 import type { StreakRecord } from "@/lib/analytics/types";
 
 export interface RawParse {
@@ -15,7 +16,8 @@ export async function readRawRows(file: File): Promise<RawParse> {
     const res = Papa.parse<Record<string, string>>(text, {
       header: true,
       skipEmptyLines: "greedy",
-      transformHeader: (h) => h.trim(),
+      // Canonicalise headers (case/space/BOM-tolerant) so row keys are consistent.
+      transformHeader: (h) => canonicalHeader(h),
     });
     return { headers: res.meta.fields ?? [], rawRows: res.data };
   }
@@ -30,9 +32,23 @@ export async function readRawRows(file: File): Promise<RawParse> {
     defval: "",
     blankrows: false,
   });
-  const headers = ((aoa[0] as unknown[]) ?? []).map((h) => String(h ?? "").trim());
+
+  // Find the header row: the first row (within the first 15) that carries the
+  // required columns. This tolerates a title/blank row above the real headers.
+  let headerIdx = 0;
+  const limit = Math.min(aoa.length, 15);
+  for (let i = 0; i < limit; i++) {
+    const cells = ((aoa[i] as unknown[]) ?? []).map((c) => canonicalHeader(String(c ?? "")));
+    const present = new Set(cells);
+    if (REQUIRED_COLUMNS.every((rc) => present.has(rc))) {
+      headerIdx = i;
+      break;
+    }
+  }
+
+  const headers = ((aoa[headerIdx] as unknown[]) ?? []).map((h) => canonicalHeader(String(h ?? "")));
   const rawRows: Record<string, string>[] = [];
-  for (let i = 1; i < aoa.length; i++) {
+  for (let i = headerIdx + 1; i < aoa.length; i++) {
     const row = (aoa[i] as unknown[]) ?? [];
     const obj: Record<string, string> = {};
     for (let c = 0; c < headers.length; c++) {
